@@ -18,6 +18,11 @@ rubberband_binaries = [
     for path in rubberband_directory.glob("*")
     if path.suffix in {".exe", ".dll"}
 ]
+chromaprint_binaries = list(
+    (project_root / "vendor" / "chromaprint").glob("fpcalc.exe")
+)
+if not chromaprint_binaries:
+    raise SystemExit("vendor/chromaprint/fpcalc.exe is missing")
 
 
 a = Analysis(
@@ -25,7 +30,9 @@ a = Analysis(
     pathex=[str(project_root / "src")],
     binaries=[
         (str(path), "vendor/mpv") for path in mpv_dlls
-    ] + rubberband_binaries,
+    ] + rubberband_binaries + [
+        (str(path), "vendor/chromaprint") for path in chromaprint_binaries
+    ],
     datas=[
         (
             str(project_root / "src" / "ore_music_player" / "assets"),

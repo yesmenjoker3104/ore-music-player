@@ -17,6 +17,11 @@ if ($null -eq $mpvDll) {
     throw 'vendor\mpv must contain libmpv-2.dll, mpv-2.dll, or mpv-1.dll'
 }
 
+$fpcalcPath = Join-Path $projectRoot 'vendor\chromaprint\fpcalc.exe'
+if (-not (Test-Path -LiteralPath $fpcalcPath)) {
+    throw 'vendor\chromaprint\fpcalc.exe is required for CD metadata recognition'
+}
+
 & $pythonPath -m pip install -e '.[build]'
 & $pythonPath -m PyInstaller --noconfirm --clean ore_music_player.spec
 

@@ -60,6 +60,13 @@ jobs:
             throw "vendor/mpv is missing a libmpv DLL. Add the licensed mpv runtime before building."
           }
 
+      - name: Check Chromaprint runtime
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "vendor\chromaprint\fpcalc.exe")) {
+            throw "vendor/chromaprint/fpcalc.exe is missing."
+          }
+
       - name: Build Windows package
         shell: pwsh
         run: .\build.ps1

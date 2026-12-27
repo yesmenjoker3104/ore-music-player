@@ -2,6 +2,7 @@ import gc
 import json
 import tempfile
 import wave
+from base64 import b64decode
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -37,6 +38,9 @@ from ore_music_player.ui.main_window import (
 from ore_music_player.version import __version__
 
 TEST_SETTINGS_PATH = Path(tempfile.gettempdir()) / "ore-music-player-test-settings.ini"
+PNG_IMAGE = b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+)
 
 
 @dataclass
@@ -353,6 +357,8 @@ def test_file_operations_are_in_file_menu_not_tile_buttons(
     assert [action.text() for action in file_menu.actions()] == [
         "音声ファイルを開く",
         "フォルダを開く",
+        "CDから取り込み...",
+        "AcoustID設定...",
         "更新を確認",
     ]
 
@@ -362,6 +368,90 @@ def test_file_operations_are_in_file_menu_not_tile_buttons(
     assert "音声ファイル\nを開く" not in button_texts
     assert "フォルダを開く" not in button_texts
 
+    window.close()
+
+
+def test_current_track_displays_embedded_cover_art(
+    qt_application: QApplication,
+) -> None:
+    window, _ = make_window(qt_application)
+    track = Track(
+        track_id="cover-track",
+        path="C:/Music/cover.mp3",
+        title="Cover",
+    )
+
+    with patch(
+        "ore_music_player.ui.main_window.read_cover_image",
+        return_value=PNG_IMAGE,
+    ):
+        window.load_tracks((track,))
+
+    assert window.cover_art_label.isHidden() is False
+    assert window.cover_art_label.pixmap() is not None
+    assert window.cover_art_label.width() == 52
+    assert window.cover_art_label.height() == 52
+    window.close()
+
+
+def test_current_track_without_cover_displays_placeholder(
+    qt_application: QApplication,
+) -> None:
+    window, _ = make_window(qt_application)
+    track = Track(
+        track_id="no-cover-track",
+        path="C:/Music/no-cover.mp3",
+        title="No Cover",
+    )
+
+    with patch(
+        "ore_music_player.ui.main_window.read_cover_image",
+        return_value=None,
+    ):
+        window.load_tracks((track,))
+
+    assert window.cover_art_label.isHidden() is False
+    assert window.cover_art_label.text() == "♪"
+    assert window.cover_art_label.toolTip() == "ジャケット画像なし"
+    assert window.cover_art_label.width() == 52
+    assert window.cover_art_label.height() == 52
+    window.close()
+
+
+def test_clicking_cover_opens_track_details(
+    qt_application: QApplication,
+) -> None:
+    window, _ = make_window(qt_application)
+    track = Track(
+        track_id="detail-track",
+        path="C:/Music/detail.mp3",
+        title="Detail",
+    )
+    window.load_tracks((track,))
+
+    with patch(
+        "ore_music_player.ui.main_window.TrackDetailsDialog"
+    ) as dialog_class:
+        window.cover_art_label.clicked.emit()
+
+    dialog_class.assert_called_once_with(track, window)
+    dialog_class.return_value.exec.assert_called_once_with()
+    window.close()
+
+
+def test_cd_rip_button_is_active_only_while_disc_is_present(
+    qt_application: QApplication,
+) -> None:
+    window, _ = make_window(qt_application)
+    assert window.cd_rip_button.isEnabled() is False
+
+    window._update_cd_presence(True)
+    assert window.cd_rip_button.isEnabled() is True
+    assert window.cd_rip_button.toolTip() == "CDを取り込む"
+
+    window._update_cd_presence(False)
+    assert window.cd_rip_button.isEnabled() is False
+    assert "挿入" in window.cd_rip_button.toolTip()
     window.close()
 
 

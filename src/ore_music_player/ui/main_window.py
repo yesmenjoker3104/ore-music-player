@@ -33,6 +33,7 @@ from PySide6.QtGui import (
 	QKeySequence,
 	QPainter,
 	QPen,
+	QPixmap,
 	QPolygonF,
 	QShortcut,
 )
@@ -44,6 +45,7 @@ from PySide6.QtWidgets import (
 	QFileSystemModel,
 	QGroupBox,
 	QHBoxLayout,
+	QInputDialog,
 	QLabel,
 	QLineEdit,
 	QMainWindow,
@@ -60,6 +62,12 @@ from PySide6.QtWidgets import (
 	QWidget,
 )
 
+from ore_music_player.application.cd_rip_service import (
+	DEFAULT_BITRATE_KBPS,
+	CdDisc,
+	CdRipService,
+	RipRequest,
+)
 from ore_music_player.application.playback_service import PlaybackService
 from ore_music_player.application.playlist_service import PlaylistService
 from ore_music_player.application.ports import PlaybackBackendError
@@ -71,7 +79,10 @@ from ore_music_player.domain.models import (
 	PLAYBACK_SPEED_STEP,
 	Track,
 )
-from ore_music_player.infrastructure.audio.metadata import read_duration_seconds
+from ore_music_player.infrastructure.audio.metadata import (
+	read_cover_image,
+	read_duration_seconds,
+)
 from ore_music_player.infrastructure.audio.stem_playback_backend import (
 	StemPlaybackBackend,
 )
@@ -85,6 +96,15 @@ from ore_music_player.infrastructure.update_service import (
 	start_update_process,
 	update_script_path,
 )
+from ore_music_player.ui.acoustid_settings_dialog import AcoustIdSettingsDialog
+from ore_music_player.ui.cd_rip_dialog import CdRipDialog
+from ore_music_player.ui.cd_rip_worker import (
+	CdMetadataWorker,
+	CdPresenceWorker,
+	CdReadWorker,
+	CdRipWorker,
+)
+from ore_music_player.ui.cover_art_label import CoverArtLabel
 from ore_music_player.ui.icon_button import IconButton
 from ore_music_player.ui.playlist_view import (
 	PlaylistActionBar,
@@ -92,6 +112,7 @@ from ore_music_player.ui.playlist_view import (
 	PlaylistView,
 )
 from ore_music_player.ui.separation_worker import EnvSetupWorker, SeparationWorker
+from ore_music_player.ui.track_details_dialog import TrackDetailsDialog
 from ore_music_player.ui.utils import format_duration
 from ore_music_player.version import __version__
 
@@ -639,6 +660,8 @@ class MainWindow(QMainWindow):
 	_DURATION_CACHE_KEY = "metadata/durations"
 	_DRIVE_ROOTS_GROUP = "leftPane/driveRoots"
 	_VOLUME_KEY = "playback/volume"
+	_CD_RIP_OUTPUT_KEY = "cdRip/outputDirectory"
+	_CD_RIP_BITRATE_KEY = "cdRip/bitrateKbps"
 	_RECENT_TRACKS_KEY = "playback/recentTracks"
 	_PLAYBACK_SESSION_KEY = "playback/session"
 	_PLAYBACK_SESSION_VERSION = 1
@@ -653,20 +676,28 @@ class MainWindow(QMainWindow):
 		settings_path: str | Path | None = None,
 		separation_service: SeparationService | None = None,
 		stem_playback_backend: StemPlaybackBackend | None = None,
+		cd_rip_service: CdRipService | None = None,
 	) -> None:
 		super().__init__()
 		self.playback_service = playback_service
 		self.playlist_service = playlist_service
 		self._separation_service = separation_service
+		self._cd_rip_service = cd_rip_service
 		self._stem_backend = stem_playback_backend
 		self._stem_volume_values: dict[str, float] = {}
 		self._mpv_backend = playback_service.backend
 		self._separation_worker: SeparationWorker | None = None
 		self._env_setup_worker: EnvSetupWorker | None = None
+		self._cd_read_worker: CdReadWorker | None = None
+		self._cd_rip_worker: CdRipWorker | None = None
+		self._cd_presence_worker: CdPresenceWorker | None = None
+		self._cd_metadata_worker: CdMetadataWorker | None = None
+		self._cd_present = False
 		self._settings = load_settings(
 			settings_path or Path.cwd() / "data" / "settings.ini"
 		)
 		self._current_track: Track | None = None
+		self._cover_image_cache: dict[str, bytes | None] = {}
 		self._playback_playlist_id: str | None = None
 		self._selected_playlist_track: PlaylistTrackSelection | None = None
 		self._playback_mode = PlaybackMode.REPEAT_ALL
@@ -841,6 +872,15 @@ class MainWindow(QMainWindow):
 		delete_file_row = QHBoxLayout()
 		delete_file_row.setContentsMargins(0, 0, 0, 0)
 		delete_file_row.addWidget(self.delete_file_button)
+		self.cd_rip_button = self._create_control_button(
+			"CD取り込み",
+			"cd_rip",
+			self.import_cd,
+			72,
+		)
+		self.cd_rip_button.set_caption("CD取り込み")
+		self.cd_rip_button.setEnabled(False)
+		delete_file_row.addWidget(self.cd_rip_button)
 		delete_file_row.addStretch(1)
 		file_layout.addLayout(delete_file_row)
 
@@ -864,6 +904,29 @@ class MainWindow(QMainWindow):
 		player_layout.setContentsMargins(0, 0, 0, 0)
 		player_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
 
+		track_header = QHBoxLayout()
+		track_header.setContentsMargins(0, 0, 0, 0)
+		track_header.setSpacing(8)
+
+		self.cover_art_label = CoverArtLabel()
+		self.cover_art_label.setFixedSize(0, 0)
+		self.cover_art_label.setScaledContents(False)
+		self.cover_art_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+		self.cover_art_label.setStyleSheet(
+			"QLabel {"
+			" background: #17130f;"
+			" color: #8b6d50;"
+			" border: 1px solid #6f5137;"
+			" border-radius: 7px;"
+			" font-size: 26px;"
+			" font-weight: bold;"
+			"}"
+		)
+		self.cover_art_label.hide()
+		self.cover_art_label.setCursor(Qt.CursorShape.PointingHandCursor)
+		self.cover_art_label.clicked.connect(self._show_track_details)
+		track_header.addWidget(self.cover_art_label)
+
 		self.track_label = QLabel("曲が選択されていません")
 		self.status_label = QLabel("停止中")
 		label_size_policy = QSizePolicy(
@@ -884,7 +947,8 @@ class MainWindow(QMainWindow):
 			" padding: 6px 14px;"
 			"}"
 		)
-		player_layout.addWidget(self.track_label)
+		track_header.addWidget(self.track_label, 1)
+		player_layout.addLayout(track_header)
 
 		button_row = QHBoxLayout()
 		button_row.setContentsMargins(0, 0, 0, 0)
@@ -1198,6 +1262,12 @@ class MainWindow(QMainWindow):
 		self._refresh_pane_visibility()
 		self._restore_playback_session()
 		self._apply_practice_scale(False)
+		self._cd_presence_timer = QTimer(self)
+		self._cd_presence_timer.setInterval(5000)
+		self._cd_presence_timer.timeout.connect(self._check_cd_presence)
+		if self._cd_rip_service is not None:
+			self._cd_presence_timer.start()
+			QTimer.singleShot(0, self._check_cd_presence)
 
 	def showEvent(self, event) -> None:
 		super().showEvent(event)
@@ -1323,6 +1393,9 @@ class MainWindow(QMainWindow):
 		self._practice_mode = enabled
 		self.menuBar().setVisible(not enabled)
 		self.track_label.setVisible(True)
+		self.cover_art_label.setVisible(
+			not enabled and self._current_track is not None
+		)
 		self.left_pane_button.setVisible(not enabled)
 		self.playlist_view.setVisible(not enabled)
 		self._refresh_pane_visibility()
@@ -1872,6 +1945,7 @@ class MainWindow(QMainWindow):
 
 	def closeEvent(self, event) -> None:
 		self._position_timer.stop()
+		self._cd_presence_timer.stop()
 		self._save_left_pane_settings()
 		super().closeEvent(event)
 
@@ -1896,6 +1970,14 @@ class MainWindow(QMainWindow):
 		open_folder_action.triggered.connect(self.open_folder)
 		file_menu.addAction(open_folder_action)
 
+		import_cd_action = QAction("CDから取り込み...", self)
+		import_cd_action.triggered.connect(self.import_cd)
+		file_menu.addAction(import_cd_action)
+
+		acoustid_action = QAction("AcoustID設定...", self)
+		acoustid_action.triggered.connect(self.open_acoustid_settings)
+		file_menu.addAction(acoustid_action)
+
 		self.check_update_action = QAction("更新を確認", self)
 		self.check_update_action.triggered.connect(self.check_for_updates)
 		file_menu.addAction(self.check_update_action)
@@ -1907,6 +1989,9 @@ class MainWindow(QMainWindow):
 		version_action = QAction("バージョン情報", self)
 		version_action.triggered.connect(self.show_version_info)
 		help_menu.addAction(version_action)
+
+	def open_acoustid_settings(self) -> None:
+		AcoustIdSettingsDialog(self).exec()
 
 	def show_version_info(self) -> None:
 		QMessageBox.information(
@@ -2117,6 +2202,217 @@ class MainWindow(QMainWindow):
 		self._append_tracks(self._tracks_from_paths(paths, read_durations=False))
 		self._update_file_tree_visibility()
 
+	def import_cd(self) -> None:
+		if self._cd_rip_service is None:
+			QMessageBox.warning(self, "CDから取り込み", "CD取り込み機能が利用できません。")
+			return
+		if self._cd_read_worker is not None and self._cd_read_worker.isRunning():
+			return
+		try:
+			drives = self._cd_rip_service.list_drives()
+		except Exception as exc:
+			QMessageBox.critical(self, "CDから取り込み", f"ドライブの検出に失敗しました:\n{exc}")
+			return
+		if not drives:
+			QMessageBox.information(
+				self, "CDから取り込み", "音楽CDが入ったドライブが見つかりません。"
+			)
+			return
+		drive = drives[0]
+		if len(drives) > 1:
+			drive, accepted = QInputDialog.getItem(
+				self, "CDから取り込み", "ドライブを選択", list(drives), 0, False
+			)
+			if not accepted:
+				return
+
+		dlg = QProgressDialog("CDを読み取り中...", None, 0, 1000, self)
+		dlg.setWindowTitle("CDから取り込み")
+		dlg.setWindowModality(Qt.WindowModality.NonModal)
+		dlg.setCancelButton(None)
+		dlg.show()
+
+		worker = CdReadWorker(self._cd_rip_service, drive)
+		self._cd_read_worker = worker
+
+		def _on_finished(disc: CdDisc) -> None:
+			dlg.close()
+			self._show_cd_rip_dialog(disc)
+
+		def _on_failed(msg: str) -> None:
+			dlg.close()
+			QMessageBox.critical(self, "CD読み取り失敗", f"CDの読み取りに失敗しました:\n{msg}")
+
+		worker.finished.connect(_on_finished)
+		worker.failed.connect(_on_failed)
+		worker.progress.connect(
+			lambda current, total, fraction, message: self._update_cd_metadata_progress(
+				dlg, current, total, fraction, message
+			)
+		)
+		worker.start()
+
+	def _show_cd_rip_dialog(self, disc: CdDisc) -> None:
+		if self._cd_rip_service is None:
+			return
+		saved_output = self._settings.value(self._CD_RIP_OUTPUT_KEY, "", type=str).strip()
+		output_dir = Path(saved_output) if saved_output else Path.home() / "Music" / "CD取り込み"
+		bitrate = self._settings.value(self._CD_RIP_BITRATE_KEY, DEFAULT_BITRATE_KBPS, type=int)
+		playlists = tuple(
+			(playlist.playlist_id, playlist.name)
+			for playlist in self.playlist_service.list_all()
+		)
+		dlg = CdRipDialog(disc, playlists, output_dir, bitrate, self)
+		dlg.metadata_refresh_requested.connect(lambda: self._refresh_cd_metadata(dlg))
+		dlg.exec()
+		request = dlg.rip_request()
+		if request is None:
+			return
+		self._settings.setValue(self._CD_RIP_OUTPUT_KEY, str(request.output_dir))
+		self._settings.setValue(self._CD_RIP_BITRATE_KEY, request.bitrate_kbps)
+		self._run_cd_rip(dlg.disc(), request, dlg.selected_playlist_id())
+
+	def _refresh_cd_metadata(self, dlg: CdRipDialog) -> None:
+		if self._cd_rip_service is None:
+			return
+		if self._cd_metadata_worker is not None and self._cd_metadata_worker.isRunning():
+			return
+		dlg.set_metadata_refreshing(True)
+		worker = CdMetadataWorker(self._cd_rip_service, dlg.disc())
+		self._cd_metadata_worker = worker
+		progress = QProgressDialog("メタ情報を再取得中...", None, 0, 1000, dlg)
+		progress.setWindowTitle("メタ情報の再取得")
+		progress.setWindowModality(Qt.WindowModality.NonModal)
+		progress.setCancelButton(None)
+		progress.show()
+
+		def _on_finished(refreshed_disc: CdDisc) -> None:
+			progress.close()
+			dlg.update_disc(refreshed_disc)
+			dlg.set_metadata_refreshing(False)
+
+		def _on_failed(msg: str) -> None:
+			progress.close()
+			dlg.set_metadata_refreshing(False)
+			QMessageBox.warning(
+				dlg,
+				"メタ情報の再取得",
+				f"メタ情報の再取得に失敗しました:\n{msg}",
+			)
+
+		worker.finished.connect(_on_finished)
+		worker.failed.connect(_on_failed)
+		worker.progress.connect(
+			lambda current, total, fraction, message: self._update_cd_metadata_progress(
+				progress, current, total, fraction, message
+			)
+		)
+		worker.start()
+
+	@staticmethod
+	def _update_cd_metadata_progress(
+		dlg: QProgressDialog,
+		current: int,
+		total: int,
+		fraction: float,
+		message: str,
+	) -> None:
+		del current, total
+		dlg.setValue(min(1000, int(fraction * 1000)))
+		dlg.setLabelText(message)
+
+	def _check_cd_presence(self) -> None:
+		if (
+			self._cd_rip_service is None
+			or self._cd_presence_worker is not None
+			and self._cd_presence_worker.isRunning()
+		):
+			return
+		worker = CdPresenceWorker(self._cd_rip_service)
+		self._cd_presence_worker = worker
+		worker.finished.connect(self._update_cd_presence)
+		worker.start()
+
+	def _update_cd_presence(self, present: bool) -> None:
+		self._cd_present = present
+		self.cd_rip_button.setEnabled(present)
+		self.cd_rip_button.setToolTip(
+			"CDを取り込む" if present else "音楽CDが挿入されると利用できます"
+		)
+
+	def _run_cd_rip(self, disc: CdDisc, request: RipRequest, playlist_id: str | None) -> None:
+		if self._cd_rip_service is None:
+			return
+		total = len(request.tracks)
+		dlg = QProgressDialog("CDを取り込み中...", "キャンセル", 0, total * 100, self)
+		dlg.setWindowTitle("CDから取り込み")
+		dlg.setWindowModality(Qt.WindowModality.WindowModal)
+		dlg.setAutoClose(False)
+		dlg.setAutoReset(False)
+		dlg.show()
+
+		worker = CdRipWorker(self._cd_rip_service, disc, request)
+		self._cd_rip_worker = worker
+
+		def _on_progress(index: int, count: int, fraction: float) -> None:
+			dlg.setLabelText(f"{index + 1}/{count} 曲目を取り込み中...")
+			dlg.setValue(int(index * 100 + fraction * 100))
+
+		def _on_finished(files: tuple[Path, ...]) -> None:
+			dlg.close()
+			self._finish_cd_rip(request, files, playlist_id)
+
+		def _on_cancelled(completed: tuple[Path, ...]) -> None:
+			dlg.close()
+			self._finish_cd_rip(request, completed, playlist_id)
+			QMessageBox.information(
+				self,
+				"キャンセル",
+				f"取り込みをキャンセルしました。取り込み済み: {len(completed)}曲",
+			)
+
+		def _on_failed(msg: str) -> None:
+			dlg.close()
+			QMessageBox.critical(self, "取り込み失敗", f"CDの取り込みに失敗しました:\n{msg}")
+
+		dlg.canceled.connect(worker.cancel)
+		worker.progress.connect(_on_progress)
+		worker.finished.connect(_on_finished)
+		worker.cancelled.connect(_on_cancelled)
+		worker.failed.connect(_on_failed)
+		worker.start()
+
+	def _finish_cd_rip(
+		self,
+		request: RipRequest,
+		files: tuple[Path, ...],
+		playlist_id: str | None,
+	) -> None:
+		if not files:
+			return
+		tracks = tuple(
+			Track(
+				track_id=str(uuid4()),
+				path=str(path),
+				title=track.title or path.stem,
+				duration_seconds=read_duration_seconds(path),
+			)
+			for track, path in zip(request.tracks, files)
+		)
+		if playlist_id is not None:
+			for track in tracks:
+				self.playlist_service.add_track(playlist_id, track)
+			self.playlist_view.refresh()
+
+		album_dir = files[0].parent
+		self._registered_folders.add(album_dir.resolve())
+		self._reveal_file_tree_path(album_dir, include_descendants=True)
+		self._save_registered_folders()
+		self._sync_file_tree_roots()
+		self._set_file_tree_root(album_dir)
+		self._append_tracks(tracks)
+		self._update_file_tree_visibility()
+
 	def _load_file_from_tree(self, index: QModelIndex) -> None:
 		if not index.isValid() or self.file_system_model.isDir(index):
 			return
@@ -2300,6 +2596,7 @@ class MainWindow(QMainWindow):
 			self._queue_index = -1
 			self._duration_seconds = 0.0
 			self.track_label.setText("曲が選択されていません")
+			self._update_cover_art()
 			self._set_playback_status("停止中", is_playing=False)
 			self.position_slider.setRange(0, 0)
 			self.position_slider.setValue(0)
@@ -2754,6 +3051,7 @@ class MainWindow(QMainWindow):
 		self._switch_playback_backend(self._current_track)
 		self.playback_service.load(self._current_track)
 		self.track_label.setText(self._current_track.title)
+		self._update_cover_art()
 		self._update_ab_button_labels()
 		self._update_loop_button()
 		self._set_playback_status("読み込み済み", is_playing=False)
@@ -2766,6 +3064,52 @@ class MainWindow(QMainWindow):
 		self.duration_label.setText("--:--")
 		if autoplay:
 			self.play()
+
+	def _update_cover_art(self) -> None:
+		self.cover_art_label.clear()
+		self.cover_art_label.setToolTip("")
+		self.cover_art_label.hide()
+		if self._current_track is None:
+			self.cover_art_label.setFixedSize(0, 0)
+			return
+
+		path = self._normalize_path(self._current_track.path)
+		cache_key = str(path)
+		if cache_key not in self._cover_image_cache:
+			self._cover_image_cache[cache_key] = read_cover_image(path)
+		cover = self._cover_image_cache[cache_key]
+		if cover is None:
+			self._show_missing_cover_art()
+			return
+
+		pixmap = QPixmap()
+		if not pixmap.loadFromData(cover):
+			self._show_missing_cover_art()
+			return
+		cover_size = 52
+		inner_size = cover_size - 8
+		self.cover_art_label.setFixedSize(cover_size, cover_size)
+		self.cover_art_label.setPixmap(
+			pixmap.scaled(
+				inner_size,
+				inner_size,
+				Qt.AspectRatioMode.KeepAspectRatio,
+				Qt.TransformationMode.SmoothTransformation,
+			)
+		)
+		self.cover_art_label.setToolTip("ジャケット画像")
+		self.cover_art_label.setVisible(not self._practice_mode)
+
+	def _show_track_details(self) -> None:
+		if self._current_track is None:
+			return
+		TrackDetailsDialog(self._current_track, self).exec()
+
+	def _show_missing_cover_art(self) -> None:
+		self.cover_art_label.setFixedSize(52, 52)
+		self.cover_art_label.setText("♪")
+		self.cover_art_label.setToolTip("ジャケット画像なし")
+		self.cover_art_label.setVisible(not self._practice_mode)
 
 	def load_and_play(self, tracks: tuple[Track, ...]) -> None:
 		self._selected_playlist_track = None

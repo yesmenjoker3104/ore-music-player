@@ -30,6 +30,9 @@
 - 速度・音量の −/+ ボタン、速度を1.00xに戻すボタン、音量のミュートボタン（音量を変えるとミュートは解除）
 - スペースキー、左右矢印、Ctrl+左右矢印によるキーボード操作
 - PySide6の画面とlibmpvによる実際の音声再生
+- 音楽CDからMP3への取り込み。Windowsの光学ドライブが必要で、曲名とジャケットの取得にはネットワーク接続が必要です。音楽CDを挿入すると左ペイン下部の「CD取り込み」ボタンが有効になり、ファイルメニューの「CDから取り込み...」からも実行できます。ビットレートはCBR 128/192/256/320 kbpsから選択し、取り込んだ曲をプレイリストへ追加できます。保存先は `アーティスト名/CD名/曲名.mp3` の階層です。自作CD-RではCD-Text、MusicBrainzのDisc ID、AcoustID音響指紋の順で情報を補完します。AcoustIDキーは「ファイル → AcoustID設定...」から登録でき、Windows資格情報マネージャーに保存されます。AcoustIDへ送るのは音声全体ではなく、Chromaprintで生成した音響指紋と曲の長さです。
+- MP3などへ埋め込まれたジャケット画像を、再生中の画面に表示
+- 再生中のジャケット画像（または画像なしアイコン）をクリックすると、曲名・アルバム・アーティスト・再生時間・形式・ファイルパスを表示
 
 ### 未実装
 
@@ -63,7 +66,7 @@ python -m ruff check src tests
 
 ## Windows向けExeのビルド
 
-PyInstallerの`onedir`形式で、mpvランタイムを含むZIPを作成できます。先に、開発用mpvアーカイブから共有DLLと依存DLLを`vendor/mpv/`へ配置してください。`libmpv-2.dll`、`mpv-2.dll`、または`mpv-1.dll`のいずれかが必要です。
+PyInstallerの`onedir`形式で、mpvランタイムとChromaprintの`fpcalc.exe`を含むZIPを作成できます。先に、開発用mpvアーカイブから共有DLLと依存DLLを`vendor/mpv/`へ配置してください。`libmpv-2.dll`、`mpv-2.dll`、または`mpv-1.dll`のいずれかが必要です。CDの音響指紋生成に必要な`fpcalc.exe`は`vendor/chromaprint/`へ同梱されています。
 
 ```powershell
 .\.venv\Scripts\Activate.ps1
@@ -71,6 +74,8 @@ PyInstallerの`onedir`形式で、mpvランタイムを含むZIPを作成でき�
 ```
 
 成功すると`dist\ore-music-player-windows-x64.zip`が作成されます。ZIPを展開した後は、フォルダー内の`ore-music-player.exe`を起動してください。`onedir`形式では、EXE単体ではなくフォルダー全体を配布します。
+
+GitHub ReleaseのZIPでアプリ内アップデートすると、アプリフォルダー全体が置き換わるため、新しい`fpcalc.exe`も自動的に反映されます。
 
 ### 音声ファイルの関連付け
 

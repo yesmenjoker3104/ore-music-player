@@ -50,6 +50,7 @@ def run() -> int:
 			components.data_directory / "settings.ini",
 			components.separation_service,
 			stem_playback_backend=components.stem_playback_backend,
+			cd_rip_service=components.cd_rip_service,
 		)
 		window.setWindowIcon(qt_application.windowIcon())
 		open_files_server = OpenFilesServer(parent=window)

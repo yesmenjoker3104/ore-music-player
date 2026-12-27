@@ -7,6 +7,7 @@ from pathlib import Path
 from types import TracebackType
 from typing import Any
 
+from ore_music_player.application.cd_rip_service import CdRipService
 from ore_music_player.application.playback_service import PlaybackService
 from ore_music_player.application.playlist_service import PlaylistService
 from ore_music_player.application.separation_service import SeparationService
@@ -15,6 +16,14 @@ from ore_music_player.infrastructure.audio.playback_backend import (
 )
 from ore_music_player.infrastructure.audio.stem_playback_backend import (
     StemPlaybackBackend,
+)
+from ore_music_player.infrastructure.cdrip.acoustid import AcoustIdTrackRecognizer
+from ore_music_player.infrastructure.cdrip.mp3_writer import LameMp3Writer
+from ore_music_player.infrastructure.cdrip.musicbrainz import (
+    MusicBrainzMetadataProvider,
+)
+from ore_music_player.infrastructure.cdrip.windows_cd_reader import (
+    WindowsCdDriveReader,
 )
 from ore_music_player.infrastructure.persistence.sqlite_repository import (
     SQLitePlaylistRepository,
@@ -31,6 +40,7 @@ class ApplicationComponents:
     separation_service: SeparationService
     stem_repository: StemRepository
     stem_playback_backend: StemPlaybackBackend
+    cd_rip_service: CdRipService
     data_directory: Path
     _mpv_dll_directory: Any = None
 
@@ -115,6 +125,20 @@ def build_application(
         project_root=resolved_root,
     )
     stem_playback_backend = StemPlaybackBackend(stem_repository=stem_repository)
+    runtime_root = (
+        Path(getattr(sys, "_MEIPASS"))
+        if getattr(sys, "frozen", False)
+        else resolved_root
+    )
+    track_recognizer = AcoustIdTrackRecognizer(
+        runtime_root / "vendor" / "chromaprint" / "fpcalc.exe"
+    )
+    cd_rip_service = CdRipService(
+        drive_reader=WindowsCdDriveReader(),
+        metadata_provider=MusicBrainzMetadataProvider(),
+        mp3_writer=LameMp3Writer(),
+        track_recognizer=track_recognizer,
+    )
 
     return ApplicationComponents(
         playback_backend=playback_backend,
@@ -124,6 +148,7 @@ def build_application(
         separation_service=separation_service,
         stem_repository=stem_repository,
         stem_playback_backend=stem_playback_backend,
+        cd_rip_service=cd_rip_service,
         data_directory=resolved_data_directory,
         _mpv_dll_directory=mpv_dll_directory,
     )
