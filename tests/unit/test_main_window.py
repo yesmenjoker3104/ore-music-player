@@ -797,6 +797,32 @@ def test_dropping_nested_registered_folder_still_reveals_it(
     window.close()
 
 
+def test_expanding_folder_updates_only_that_folder(
+    qt_application: QApplication,
+    tmp_path,
+) -> None:
+    window, _ = make_window(qt_application)
+    parent = tmp_path / "music"
+    child = parent / "child"
+    child.mkdir(parents=True)
+    (child / "song.mp3").write_bytes(b"audio")
+    window._registered_folders.add(parent.resolve())
+    window._append_tracks(window._tracks_from_paths([child / "song.mp3"], read_durations=False))
+    window._set_file_tree_root(parent)
+    parent_index = window.file_system_model.index(str(parent))
+    child_index = window.file_system_model.index(str(child))
+
+    calls: list = []
+    original = window._update_file_tree_children
+    window._update_file_tree_children = lambda index: calls.append(index) or original(index)
+
+    window._update_expanded_file_tree_visibility(parent_index)
+
+    assert calls == [parent_index]
+    assert child_index.isValid()
+    window.close()
+
+
 @pytest.mark.parametrize("via_drop", [False, True])
 def test_adding_folder_inside_registered_folder_shows_it_in_tree(
     qt_application: QApplication,

@@ -429,22 +429,15 @@ class RegisteredFoldersModel(QAbstractProxyModel):
 		self._id_paths: dict[int, str] = {}
 		self._next_path_id = 1
 		self._playing_path: str | None = None
-		# The file system model loads and sorts folders asynchronously, which
-		# moves rows the view has already laid out or expanded.
-		source_model.rowsInserted.connect(self._relayout)
-		source_model.rowsRemoved.connect(self._relayout)
-		source_model.layoutChanged.connect(self._relayout)
-
-	def _relayout(self, *_args) -> None:
-		self.layoutAboutToBeChanged.emit()
-		old_indexes = self.persistentIndexList()
-		new_indexes = []
-		for old_index in old_indexes:
-			path = self._id_paths.get(old_index.internalId())
-			new_index = self.index_for_path(path) if path else QModelIndex()
-			new_indexes.append(new_index.siblingAtColumn(old_index.column()))
-		self.changePersistentIndexList(old_indexes, new_indexes)
-		self.layoutChanged.emit()
+		source_model.rowsInserted.connect(
+			lambda *_args: self.layoutChanged.emit()
+		)
+		source_model.rowsRemoved.connect(
+			lambda *_args: self.layoutChanged.emit()
+		)
+		source_model.layoutChanged.connect(
+			lambda *_args: self.layoutChanged.emit()
+		)
 
 	def set_root_paths(self, paths: set[Path]) -> None:
 		self.beginResetModel()
@@ -779,6 +772,7 @@ class MainWindow(QMainWindow):
 		self._hidden_file_paths: set[Path] = set()
 		self._registered_paths: set[Path] = set()
 		self._registered_folders: set[Path] = self._load_registered_folders()
+		self._pending_show_folder: Path | None = None
 		self._duration_cache_records = self._load_duration_cache_records()
 		self._drive_roots = self._load_drive_roots()
 		self._recent_paths = self._load_recent_paths()
@@ -928,10 +922,7 @@ class MainWindow(QMainWindow):
 		)
 		self.file_tree.expanded.connect(self._update_expanded_file_tree_visibility)
 		self._source_file_system_model.directoryLoaded.connect(
-			self._update_file_tree_visibility
-		)
-		self.file_system_model.layoutChanged.connect(
-			lambda *_args: self._update_file_tree_visibility()
+			self._on_file_tree_directory_loaded
 		)
 		file_layout.addWidget(self.file_tree)
 		self._restore_registered_tracks()
@@ -2598,6 +2589,21 @@ class MainWindow(QMainWindow):
 	def _filter_file_tree(self, text: str) -> None:
 		self._file_tree_filter = text.strip().casefold()
 		self._update_file_tree_visibility()
+		self._update_expanded_file_tree_branches()
+
+	def _update_expanded_file_tree_branches(self) -> None:
+		def visit(parent_index: QModelIndex) -> None:
+			self._update_file_tree_children(parent_index)
+			for row in range(self.file_system_model.rowCount(parent_index)):
+				index = self.file_system_model.index(row, 0, parent_index)
+				if (
+					self.file_system_model.isDir(index)
+					and self.file_tree.isExpanded(index)
+				):
+					visit(index)
+
+		root_index = self.file_tree.rootIndex()
+		visit(root_index)
 
 	def delete_selected_files(self) -> None:
 		selected_paths = self._selected_unregister_paths()
@@ -2682,11 +2688,40 @@ class MainWindow(QMainWindow):
 					is_visible = filter_text in path.name.casefold()
 			if self.file_tree.isRowHidden(row, parent_index) != (not is_visible):
 				self.file_tree.setRowHidden(row, parent_index, not is_visible)
-			if self.file_system_model.isDir(index) and self.file_tree.isExpanded(index):
-				self._update_file_tree_visibility(parent_index=index)
 
 	def _update_expanded_file_tree_visibility(self, index: QModelIndex) -> None:
-		self._update_file_tree_visibility(parent_index=index)
+		if not index.isValid():
+			return
+		self._update_file_tree_children(index)
+
+	def _update_file_tree_children(self, parent_index: QModelIndex) -> None:
+		registered_paths = set(self._registered_paths)
+		registered_folders = set(self._registered_folders)
+		filter_text = self._file_tree_filter
+		for row in range(self.file_system_model.rowCount(parent_index)):
+			index = self.file_system_model.index(row, 0, parent_index)
+			path = self._normalize_path(self.file_system_model.filePath(index))
+			if path in self._hidden_file_paths:
+				is_visible = False
+			elif self.file_system_model.isDir(index):
+				is_visible = any(
+					registered_path == path or path in registered_path.parents
+					for registered_path in registered_paths | registered_folders
+				)
+			else:
+				is_visible = path in registered_paths
+			if is_visible and filter_text:
+				is_visible = (
+					filter_text in path.name.casefold()
+					if not self.file_system_model.isDir(index)
+					else any(
+						filter_text in registered_path.name.casefold()
+						and (registered_path == path or path in registered_path.parents)
+						for registered_path in registered_paths
+					)
+				)
+			if self.file_tree.isRowHidden(row, parent_index) != (not is_visible):
+				self.file_tree.setRowHidden(row, parent_index, not is_visible)
 
 	def _reveal_file_tree_path(self, path: str | Path, *, include_descendants: bool) -> None:
 		normalized = self._normalize_path(path)
@@ -2703,7 +2738,15 @@ class MainWindow(QMainWindow):
 	def _show_folder_in_file_tree(self, folder_path: str | Path) -> None:
 		# A folder inside an already registered one is nested under it, so without
 		# opening its ancestors the addition is invisible.
-		index = self.file_system_model.index(str(Path(folder_path).resolve()))
+		self._pending_show_folder = Path(folder_path).resolve()
+		self._try_show_pending_folder()
+		QTimer.singleShot(100, self._try_show_pending_folder)
+		QTimer.singleShot(500, self._try_show_pending_folder)
+
+	def _try_show_pending_folder(self) -> None:
+		if self._pending_show_folder is None:
+			return
+		index = self.file_system_model.index(str(self._pending_show_folder))
 		if not index.isValid():
 			return
 		ancestor = index
@@ -2711,6 +2754,12 @@ class MainWindow(QMainWindow):
 			self.file_tree.expand(ancestor)
 			ancestor = ancestor.parent()
 		self.file_tree.scrollTo(index, QAbstractItemView.ScrollHint.PositionAtCenter)
+		self._pending_show_folder = None
+
+	def _on_file_tree_directory_loaded(self, loaded_path: str) -> None:
+		self._update_file_tree_visibility(loaded_path)
+		if self._pending_show_folder is not None:
+			self._try_show_pending_folder()
 
 	def _hide_paths_from_file_tree(self, paths: list[Path] | tuple[Path, ...]) -> None:
 		for path in paths:
