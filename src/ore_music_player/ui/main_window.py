@@ -16,6 +16,7 @@ from PySide6.QtCore import (
 	QByteArray,
 	QCoreApplication,
 	QDir,
+	QEvent,
 	QItemSelectionModel,
 	QModelIndex,
 	QPointF,
@@ -381,29 +382,42 @@ class FileTreeView(QTreeView):
 		self.setAcceptDrops(True)
 
 	def dragEnterEvent(self, event) -> None:
-		if event.mimeData().hasUrls():
-			event.acceptProposedAction()
+		if _accept_local_file_drag(event):
 			return
 		super().dragEnterEvent(event)
 
 	def dragMoveEvent(self, event) -> None:
-		if event.mimeData().hasUrls():
-			event.acceptProposedAction()
+		if _accept_local_file_drag(event):
 			return
 		super().dragMoveEvent(event)
 
 	def dropEvent(self, event) -> None:
-		if event.mimeData().hasUrls():
-			paths = [
-				Path(url.toLocalFile())
-				for url in event.mimeData().urls()
-				if url.isLocalFile()
-			]
-			if paths:
-				self.paths_dropped.emit(paths)
-				event.acceptProposedAction()
-				return
+		paths = _local_file_drop_paths(event)
+		if paths:
+			self.paths_dropped.emit(paths)
+			event.acceptProposedAction()
+			return
 		super().dropEvent(event)
+
+
+def _accept_local_file_drag(event) -> bool:
+	mime_data = event.mimeData()
+	paths = _local_file_drop_paths(event)
+	if not mime_data.hasUrls() or not paths:
+		return False
+	event.acceptProposedAction()
+	return True
+
+
+def _local_file_drop_paths(event) -> list[Path]:
+	mime_data = event.mimeData()
+	if not mime_data.hasUrls():
+		return []
+	return [
+		Path(url.toLocalFile())
+		for url in mime_data.urls()
+		if url.isLocalFile()
+	]
 
 
 class RegisteredFoldersModel(QAbstractProxyModel):
@@ -813,6 +827,7 @@ class MainWindow(QMainWindow):
 
 		file_panel = QWidget()
 		self.file_panel = file_panel
+		self.file_panel.setAcceptDrops(True)
 		file_panel.setMinimumWidth(0)
 		file_layout = QVBoxLayout(file_panel)
 		file_layout.setContentsMargins(0, 0, 0, 0)
@@ -876,6 +891,11 @@ class MainWindow(QMainWindow):
 		self.file_tree.setDragDropMode(QAbstractItemView.DragDropMode.DragDrop)
 		self.file_tree.paths_dropped.connect(self._add_dropped_paths)
 		self.file_tree.setUniformRowHeights(True)
+		self._install_file_drop_filter(self.file_panel)
+		self._install_file_drop_filter(self.drive_selector)
+		self._install_file_drop_filter(self.file_filter_edit)
+		self._install_file_drop_filter(self.file_tree)
+		self._install_file_drop_filter(self.file_tree.viewport())
 		self.file_tree.setRootIndex(QModelIndex())
 		self.file_tree.header().setStretchLastSection(False)
 		self.file_tree.setColumnWidth(0, 250)
@@ -2257,6 +2277,15 @@ class MainWindow(QMainWindow):
 					and child.suffix.lower() in SUPPORTED_AUDIO_SUFFIXES
 				)
 		if not audio_paths:
+			folder_paths = [path.resolve() for path in paths if path.is_dir()]
+			for folder_path in folder_paths:
+				self._registered_folders.add(folder_path)
+				self._reveal_file_tree_path(folder_path, include_descendants=True)
+			if folder_paths:
+				self._save_registered_folders()
+				self._sync_file_tree_roots()
+				self._set_file_tree_root(folder_paths[0])
+				self._update_file_tree_visibility()
 			return
 		self._registered_folders.update(registered_folders)
 		self._save_registered_folders()
@@ -2266,8 +2295,40 @@ class MainWindow(QMainWindow):
 		self._append_tracks(tracks)
 		self._sync_file_tree_roots()
 		self._set_file_tree_root(root_candidates[0])
+		for folder_path in registered_folders:
+			folder_index = self.file_system_model.index(str(folder_path))
+			if folder_index.isValid():
+				self.file_tree.expand(folder_index)
 		self._update_file_tree_visibility()
 
+	def _install_file_drop_filter(self, target: QWidget) -> None:
+		target.setAcceptDrops(True)
+		target.installEventFilter(self)
+
+	def eventFilter(self, watched, event) -> bool:
+		if watched in (
+			self.file_panel,
+			self.drive_selector,
+			self.file_filter_edit,
+			self.file_tree,
+			self.file_tree.viewport(),
+		):
+			mime_data = getattr(event, "mimeData", lambda: None)()
+			if mime_data is not None and mime_data.hasUrls():
+				if event.type() in (QEvent.Type.DragEnter, QEvent.Type.DragMove):
+					event.acceptProposedAction()
+					return True
+				if event.type() == QEvent.Type.Drop:
+					paths = [
+						Path(url.toLocalFile())
+						for url in mime_data.urls()
+						if url.isLocalFile()
+					]
+					if paths:
+						self._add_dropped_paths(paths)
+						event.acceptProposedAction()
+						return True
+		return super().eventFilter(watched, event)
 	def import_cd(self) -> None:
 		if self._cd_rip_service is None:
 			QMessageBox.warning(self, "CDから取り込み", "CD取り込み機能が利用できません。")

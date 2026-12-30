@@ -722,6 +722,8 @@ def test_file_tree_accepts_dropped_audio_files_and_folders(
     ignored_file.write_bytes(b"image")
 
     assert window.file_tree.acceptDrops()
+    assert window.file_panel.acceptDrops()
+    assert window.file_filter_edit.acceptDrops()
     window.file_tree.paths_dropped.emit([direct_file, dropped_folder, ignored_file])
     qt_application.processEvents()
 
@@ -733,6 +735,65 @@ def test_file_tree_accepts_dropped_audio_files_and_folders(
     assert direct_file.resolve() in window._registered_paths
     assert nested_file.resolve() in window._registered_paths
     assert Path(window.file_root_label.text()) == tmp_path
+    window.close()
+
+
+def test_left_pane_event_filter_accepts_url_drop(
+    qt_application: QApplication,
+    tmp_path,
+) -> None:
+    window, _ = make_window(qt_application)
+    audio_path = tmp_path / "song.mp3"
+    audio_path.write_bytes(b"audio")
+
+    class DropMimeData:
+        def hasUrls(self) -> bool:
+            return True
+
+        def urls(self):
+            from PySide6.QtCore import QUrl
+
+            return [QUrl.fromLocalFile(str(audio_path))]
+
+    class DropEvent:
+        def mimeData(self):
+            return DropMimeData()
+
+        def type(self):
+            from PySide6.QtCore import QEvent
+
+            return QEvent.Type.Drop
+
+        def acceptProposedAction(self) -> None:
+            pass
+
+    assert window.eventFilter(window.file_filter_edit, DropEvent())
+    assert {Path(track.path) for track in window._queue} == {audio_path}
+    window.close()
+
+
+def test_dropping_nested_registered_folder_still_reveals_it(
+    qt_application: QApplication,
+    tmp_path,
+) -> None:
+    window, _ = make_window(qt_application)
+    parent = tmp_path / "music"
+    child = parent / "202707_LIVE"
+    child.mkdir(parents=True)
+    audio_path = child / "song.mp3"
+    audio_path.write_bytes(b"audio")
+    window._registered_folders.add(parent.resolve())
+    window._append_tracks(window._tracks_from_paths([audio_path], read_durations=False))
+    window._set_file_tree_root(parent)
+
+    window._add_dropped_paths([child])
+    qt_application.processEvents()
+
+    assert window._queue
+    assert len(window._queue) == 1
+    assert Path(window.file_root_label.text()) == child.resolve()
+    child_index = window.file_system_model.index(str(child))
+    assert child_index.isValid()
     window.close()
 
 
