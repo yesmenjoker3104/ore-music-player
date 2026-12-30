@@ -797,6 +797,55 @@ def test_dropping_nested_registered_folder_still_reveals_it(
     window.close()
 
 
+@pytest.mark.parametrize("via_drop", [False, True])
+def test_adding_folder_inside_registered_folder_shows_it_in_tree(
+    qt_application: QApplication,
+    monkeypatch,
+    tmp_path,
+    via_drop: bool,
+) -> None:
+    window, _ = make_window(qt_application)
+    parent = tmp_path / "music"
+    child = parent / "202707_LIVE"
+    child.mkdir(parents=True)
+    (parent / "old.mp3").write_bytes(b"audio")
+    song = child / "song.mp3"
+    song.write_bytes(b"audio")
+    nested_song = child / "Mela!" / "nested.mp3"
+    nested_song.parent.mkdir()
+    nested_song.write_bytes(b"audio")
+    window.show()
+    window._registered_folders.add(parent.resolve())
+    window._set_file_tree_root(parent)
+    # With a queue already present, new tracks are not auto-loaded and selected.
+    window._append_tracks(window._tracks_from_paths([parent / "old.mp3"], read_durations=False))
+
+    if via_drop:
+        window._add_dropped_paths([child])
+    else:
+        monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *_args: str(child))
+        window.open_folder()
+
+    def drawn_names() -> set[str]:
+        # Looking a path up with index() would force it past the model's filters,
+        # so walk the rows the view actually has.
+        model = window.file_system_model
+        child_index = model.index(str(child))
+        rows = (model.index(row, 0, child_index) for row in range(model.rowCount(child_index)))
+        return {
+            Path(model.filePath(index)).name
+            for index in rows
+            if window.file_tree.visualRect(index).height() > 0
+        }
+
+    for _ in range(30):
+        if drawn_names() == {"song.mp3", "Mela!"}:
+            break
+        QTest.qWait(100)
+
+    assert drawn_names() == {"song.mp3", "Mela!"}
+
+
 def test_file_tree_drop_ignores_unsupported_and_missing_paths(
     qt_application: QApplication,
     tmp_path,

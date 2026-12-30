@@ -429,6 +429,22 @@ class RegisteredFoldersModel(QAbstractProxyModel):
 		self._id_paths: dict[int, str] = {}
 		self._next_path_id = 1
 		self._playing_path: str | None = None
+		# The file system model loads and sorts folders asynchronously, which
+		# moves rows the view has already laid out or expanded.
+		source_model.rowsInserted.connect(self._relayout)
+		source_model.rowsRemoved.connect(self._relayout)
+		source_model.layoutChanged.connect(self._relayout)
+
+	def _relayout(self, *_args) -> None:
+		self.layoutAboutToBeChanged.emit()
+		old_indexes = self.persistentIndexList()
+		new_indexes = []
+		for old_index in old_indexes:
+			path = self._id_paths.get(old_index.internalId())
+			new_index = self.index_for_path(path) if path else QModelIndex()
+			new_indexes.append(new_index.siblingAtColumn(old_index.column()))
+		self.changePersistentIndexList(old_indexes, new_indexes)
+		self.layoutChanged.emit()
 
 	def set_root_paths(self, paths: set[Path]) -> None:
 		self.beginResetModel()
@@ -856,8 +872,10 @@ class MainWindow(QMainWindow):
 		self._source_file_system_model.duration_loaded.connect(
 			self._remember_duration
 		)
+		# AllDirs keeps folders out of the name filters; without it, subfolders
+		# whose names do not look like audio files disappear from the tree.
 		self._source_file_system_model.setFilter(
-			QDir.Filter.AllEntries | QDir.Filter.NoDotAndDotDot | QDir.Filter.Dirs
+			QDir.Filter.AllEntries | QDir.Filter.NoDotAndDotDot | QDir.Filter.AllDirs
 		)
 		self._source_file_system_model.setNameFilters(SUPPORTED_AUDIO_NAME_FILTERS)
 		self._source_file_system_model.setNameFilterDisables(False)
@@ -911,6 +929,9 @@ class MainWindow(QMainWindow):
 		self.file_tree.expanded.connect(self._update_expanded_file_tree_visibility)
 		self._source_file_system_model.directoryLoaded.connect(
 			self._update_file_tree_visibility
+		)
+		self.file_system_model.layoutChanged.connect(
+			lambda *_args: self._update_file_tree_visibility()
 		)
 		file_layout.addWidget(self.file_tree)
 		self._restore_registered_tracks()
@@ -2224,6 +2245,7 @@ class MainWindow(QMainWindow):
 			self._set_file_tree_root(Path(file_paths[0]).parent)
 			self._append_tracks(self._tracks_from_paths(file_paths, read_durations=False))
 			self._update_file_tree_visibility()
+			self._show_folder_in_file_tree(Path(file_paths[0]).parent)
 
 	def open_external_paths(self, paths: list[str]) -> None:
 		audio_paths = [
@@ -2255,6 +2277,7 @@ class MainWindow(QMainWindow):
 		)
 		self._append_tracks(self._tracks_from_paths(paths, read_durations=False))
 		self._update_file_tree_visibility()
+		self._show_folder_in_file_tree(folder_path)
 
 	def _add_dropped_paths(self, paths: list[Path]) -> None:
 		audio_paths: set[Path] = set()
@@ -2286,6 +2309,7 @@ class MainWindow(QMainWindow):
 				self._sync_file_tree_roots()
 				self._set_file_tree_root(folder_paths[0])
 				self._update_file_tree_visibility()
+				self._show_folder_in_file_tree(folder_paths[0])
 			return
 		self._registered_folders.update(registered_folders)
 		self._save_registered_folders()
@@ -2295,11 +2319,8 @@ class MainWindow(QMainWindow):
 		self._append_tracks(tracks)
 		self._sync_file_tree_roots()
 		self._set_file_tree_root(root_candidates[0])
-		for folder_path in registered_folders:
-			folder_index = self.file_system_model.index(str(folder_path))
-			if folder_index.isValid():
-				self.file_tree.expand(folder_index)
 		self._update_file_tree_visibility()
+		self._show_folder_in_file_tree(root_candidates[0])
 
 	def _install_file_drop_filter(self, target: QWidget) -> None:
 		target.setAcceptDrops(True)
@@ -2539,6 +2560,7 @@ class MainWindow(QMainWindow):
 		self._set_file_tree_root(album_dir)
 		self._append_tracks(tracks)
 		self._update_file_tree_visibility()
+		self._show_folder_in_file_tree(album_dir)
 
 	def _load_file_from_tree(self, index: QModelIndex) -> None:
 		if not index.isValid() or self.file_system_model.isDir(index):
@@ -2677,6 +2699,18 @@ class MainWindow(QMainWindow):
 				or (include_descendants and normalized in hidden.parents)
 			)
 		}
+
+	def _show_folder_in_file_tree(self, folder_path: str | Path) -> None:
+		# A folder inside an already registered one is nested under it, so without
+		# opening its ancestors the addition is invisible.
+		index = self.file_system_model.index(str(Path(folder_path).resolve()))
+		if not index.isValid():
+			return
+		ancestor = index
+		while ancestor.isValid():
+			self.file_tree.expand(ancestor)
+			ancestor = ancestor.parent()
+		self.file_tree.scrollTo(index, QAbstractItemView.ScrollHint.PositionAtCenter)
 
 	def _hide_paths_from_file_tree(self, paths: list[Path] | tuple[Path, ...]) -> None:
 		for path in paths:
