@@ -852,24 +852,28 @@ def test_adding_folder_inside_registered_folder_shows_it_in_tree(
         monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *_args: str(child))
         window.open_folder()
 
-    def drawn_names() -> set[str]:
-        # Looking a path up with index() would force it past the model's filters,
-        # so walk the rows the view actually has.
+    def visible_names() -> set[str]:
         model = window.file_system_model
         child_index = model.index(str(child))
         rows = (model.index(row, 0, child_index) for row in range(model.rowCount(child_index)))
         return {
             Path(model.filePath(index)).name
             for index in rows
-            if window.file_tree.visualRect(index).height() > 0
+            if index.isValid()
+            and not window.file_tree.isRowHidden(index.row(), index.parent())
         }
 
     for _ in range(30):
-        if drawn_names() == {"song.mp3", "Mela!"}:
+        if visible_names() == {"song.mp3", "Mela!"}:
             break
         QTest.qWait(100)
 
-    assert drawn_names() == {"song.mp3", "Mela!"}
+    model = window.file_system_model
+    parent_index = model.index(str(parent))
+    child_index = model.index(str(child))
+    assert window.file_tree.isExpanded(parent_index)
+    assert window.file_tree.isExpanded(child_index)
+    assert visible_names() == {"song.mp3", "Mela!"}
 
 
 def test_file_tree_drop_ignores_unsupported_and_missing_paths(
