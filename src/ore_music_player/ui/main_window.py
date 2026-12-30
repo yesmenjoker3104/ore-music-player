@@ -373,6 +373,39 @@ class AudioFileSystemModel(QFileSystemModel):
 			)
 
 
+class FileTreeView(QTreeView):
+	paths_dropped = Signal(object)
+
+	def __init__(self) -> None:
+		super().__init__()
+		self.setAcceptDrops(True)
+
+	def dragEnterEvent(self, event) -> None:
+		if event.mimeData().hasUrls():
+			event.acceptProposedAction()
+			return
+		super().dragEnterEvent(event)
+
+	def dragMoveEvent(self, event) -> None:
+		if event.mimeData().hasUrls():
+			event.acceptProposedAction()
+			return
+		super().dragMoveEvent(event)
+
+	def dropEvent(self, event) -> None:
+		if event.mimeData().hasUrls():
+			paths = [
+				Path(url.toLocalFile())
+				for url in event.mimeData().urls()
+				if url.isLocalFile()
+			]
+			if paths:
+				self.paths_dropped.emit(paths)
+				event.acceptProposedAction()
+				return
+		super().dropEvent(event)
+
+
 class RegisteredFoldersModel(QAbstractProxyModel):
 	def __init__(self, source_model: AudioFileSystemModel, parent: QWidget | None = None) -> None:
 		super().__init__(parent)
@@ -826,7 +859,7 @@ class MainWindow(QMainWindow):
 		)
 		self._source_file_system_model.setRootPath(root_path)
 		self.file_root_label.setText(root_path)
-		self.file_tree = QTreeView()
+		self.file_tree = FileTreeView()
 		self.file_tree.setSizePolicy(
 			QSizePolicy.Policy.Ignored,
 			QSizePolicy.Policy.Expanding,
@@ -840,7 +873,8 @@ class MainWindow(QMainWindow):
 			QAbstractItemView.SelectionBehavior.SelectRows
 		)
 		self.file_tree.setDragEnabled(True)
-		self.file_tree.setDragDropMode(QAbstractItemView.DragDropMode.DragOnly)
+		self.file_tree.setDragDropMode(QAbstractItemView.DragDropMode.DragDrop)
+		self.file_tree.paths_dropped.connect(self._add_dropped_paths)
 		self.file_tree.setUniformRowHeights(True)
 		self.file_tree.setRootIndex(QModelIndex())
 		self.file_tree.header().setStretchLastSection(False)
@@ -2200,6 +2234,38 @@ class MainWindow(QMainWindow):
 			if path.is_file() and path.suffix.lower() in SUPPORTED_AUDIO_SUFFIXES
 		)
 		self._append_tracks(self._tracks_from_paths(paths, read_durations=False))
+		self._update_file_tree_visibility()
+
+	def _add_dropped_paths(self, paths: list[Path]) -> None:
+		audio_paths: set[Path] = set()
+		registered_folders: set[Path] = set()
+		root_candidates: list[Path] = []
+		for dropped_path in paths:
+			path = dropped_path.resolve()
+			if path.is_file():
+				if path.suffix.lower() not in SUPPORTED_AUDIO_SUFFIXES:
+					continue
+				audio_paths.add(path)
+				root_candidates.append(path.parent)
+			elif path.is_dir():
+				registered_folders.add(path)
+				root_candidates.append(path)
+				audio_paths.update(
+					child
+					for child in path.rglob("*")
+					if child.is_file()
+					and child.suffix.lower() in SUPPORTED_AUDIO_SUFFIXES
+				)
+		if not audio_paths:
+			return
+		self._registered_folders.update(registered_folders)
+		self._save_registered_folders()
+		tracks = self._tracks_from_paths(audio_paths, read_durations=False)
+		for track in tracks:
+			self._reveal_file_tree_path(track.path, include_descendants=False)
+		self._append_tracks(tracks)
+		self._sync_file_tree_roots()
+		self._set_file_tree_root(root_candidates[0])
 		self._update_file_tree_visibility()
 
 	def import_cd(self) -> None:

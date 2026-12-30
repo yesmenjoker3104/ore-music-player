@@ -707,6 +707,52 @@ def test_registered_folder_roots_merge_nested_folder_under_parent(
     window.close()
 
 
+def test_file_tree_accepts_dropped_audio_files_and_folders(
+    qt_application: QApplication,
+    tmp_path,
+) -> None:
+    window, _ = make_window(qt_application)
+    direct_file = tmp_path / "direct.mp3"
+    dropped_folder = tmp_path / "album"
+    nested_file = dropped_folder / "nested" / "song.flac"
+    ignored_file = dropped_folder / "cover.jpg"
+    direct_file.write_bytes(b"audio")
+    nested_file.parent.mkdir(parents=True)
+    nested_file.write_bytes(b"audio")
+    ignored_file.write_bytes(b"image")
+
+    assert window.file_tree.acceptDrops()
+    window.file_tree.paths_dropped.emit([direct_file, dropped_folder, ignored_file])
+    qt_application.processEvents()
+
+    assert {Path(track.path) for track in window._queue} == {
+        direct_file,
+        nested_file,
+    }
+    assert dropped_folder.resolve() in window._registered_folders
+    assert direct_file.resolve() in window._registered_paths
+    assert nested_file.resolve() in window._registered_paths
+    assert Path(window.file_root_label.text()) == tmp_path
+    window.close()
+
+
+def test_file_tree_drop_ignores_unsupported_and_missing_paths(
+    qt_application: QApplication,
+    tmp_path,
+) -> None:
+    window, _ = make_window(qt_application)
+    document = tmp_path / "notes.txt"
+    document.write_text("notes")
+
+    window.file_tree.paths_dropped.emit([document, tmp_path / "missing.wav"])
+    qt_application.processEvents()
+
+    assert window._queue == ()
+    assert not window._registered_folders
+    assert not window._registered_paths
+    window.close()
+
+
 def test_delete_button_unregisters_multiple_selected_audio_files(
     qt_application: QApplication,
     monkeypatch,
