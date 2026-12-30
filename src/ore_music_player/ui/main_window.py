@@ -773,6 +773,7 @@ class MainWindow(QMainWindow):
 		self._registered_paths: set[Path] = set()
 		self._registered_folders: set[Path] = self._load_registered_folders()
 		self._pending_show_folder: Path | None = None
+		self._pending_show_attempts = 0
 		self._duration_cache_records = self._load_duration_cache_records()
 		self._drive_roots = self._load_drive_roots()
 		self._recent_paths = self._load_recent_paths()
@@ -2739,11 +2740,12 @@ class MainWindow(QMainWindow):
 		# A folder inside an already registered one is nested under it, so without
 		# opening its ancestors the addition is invisible.
 		self._pending_show_folder = Path(folder_path).resolve()
-		self._try_show_pending_folder()
-		QTimer.singleShot(100, self._try_show_pending_folder)
-		QTimer.singleShot(500, self._try_show_pending_folder)
+		self._pending_show_attempts = 4
+		self._try_show_pending_folder(finalize=False)
+		for delay in (100, 300, 700, 1500):
+			QTimer.singleShot(delay, self._try_show_pending_folder)
 
-	def _try_show_pending_folder(self) -> None:
+	def _try_show_pending_folder(self, finalize: bool = True) -> None:
 		if self._pending_show_folder is None:
 			return
 		index = self.file_system_model.index(str(self._pending_show_folder))
@@ -2754,12 +2756,21 @@ class MainWindow(QMainWindow):
 			self.file_tree.expand(ancestor)
 			ancestor = ancestor.parent()
 		self.file_tree.scrollTo(index, QAbstractItemView.ScrollHint.PositionAtCenter)
-		self._pending_show_folder = None
+		if finalize:
+			self._pending_show_attempts -= 1
+			if self._pending_show_attempts <= 0:
+				self._pending_show_folder = None
 
 	def _on_file_tree_directory_loaded(self, loaded_path: str) -> None:
 		self._update_file_tree_visibility(loaded_path)
-		if self._pending_show_folder is not None:
-			self._try_show_pending_folder()
+		if (
+			self._pending_show_folder is not None
+			and (
+				self._pending_show_folder == Path(loaded_path).resolve()
+				or self._pending_show_folder in Path(loaded_path).resolve().parents
+			)
+		):
+			self._try_show_pending_folder(finalize=False)
 
 	def _hide_paths_from_file_tree(self, paths: list[Path] | tuple[Path, ...]) -> None:
 		for path in paths:
